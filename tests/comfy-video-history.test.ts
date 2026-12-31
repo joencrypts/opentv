@@ -239,6 +239,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     ['text/xml', '<m:job xmlns:m="urn:meta"><m:seed>42</m:seed></m:job>'],
     ['application/yaml', 'seed: 42\nfps: 24'],
     ['text/yaml', 'error: false\nseed: 42'],
+    ['application/x-yaml', '- error: false\n- prompt: "TypeError: fetch failed on a sign"'],
     ['application/jsonl', '{"seed":42}\n{"fps":24}'],
   ]) {
     for (const typedFirst of [true, false]) {
@@ -276,6 +277,13 @@ for (const engine of ['comfyui', 'freevideo']) {
         ['proxy', 'application/yaml', 'Gateway error: upstream unavailable'],
         ['download', 'application/yaml', 'Download failed: missing clip'],
         ['traceback', 'application/yaml', 'Traceback (most recent call last):\n  File "render.py", line 7'],
+        ['fetch', 'application/yaml', 'TypeError: fetch failed'],
+        ['axios', 'application/yaml', 'AxiosError: Request failed with status code 502'],
+        ['cancel', 'application/yaml', 'CanceledError: canceled'],
+        ['file', 'application/yaml', "ENOENT: no such file or directory, open 'render'"],
+        ['sequence', 'application/yaml', '- seed: 42\n- TypeError: fetch failed'],
+        ['nested sequence', 'application/yaml', '- [ { AxiosError: Request failed with status code 404 } ]'],
+        ['quoted', 'application/yaml', '"TypeError": "fetch failed"'],
         ['storage', 'application/xml', '<s3:Error xmlns:s3="urn:storage"><s3:Code>NoSuchKey</s3:Code></s3:Error>'],
         ['SOAP', 'application/xml', '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">' +
           '<s:Body><s:Fault><faultcode>s:Server</faultcode><faultstring>Missing</faultstring></s:Fault></s:Body></s:Envelope>'],

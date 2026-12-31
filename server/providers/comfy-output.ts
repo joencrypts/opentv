@@ -1,4 +1,4 @@
-import { isMap, isSeq, parseDocument } from 'yaml';
+import { isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -557,12 +557,20 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     if (structured === 'yaml') {
       const doc = parseDocument(text, { logLevel: 'silent' });
       if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
-      // Allow ordinary anchors under the parser's bounded alias limit.
-      const data = doc.toJS();
-      // A diagnostic like "Bad Gateway: upstream unavailable" parses as a
-      // mapping. Leave explicit error fields (including false) to isMetadata.
-      if (isMap(doc.contents) && Object.keys(data).some(key => key !== 'error' && isFailureHeading(key))) return false;
-      return isMetadata(data);
+      // YAML parses "TypeError: fetch failed" as a pair, even in a list.
+      // Check the whole diagnostic without treating ordinary values as errors.
+      let failed = false;
+      visit(doc, {
+        Pair(_, { key, value }) {
+          if (!isScalar(key) || typeof key.value !== 'string' || key.value === 'error') return;
+          const detail = isScalar(value) && typeof value.value === 'string' ? value.value : '';
+          if (isFailureHeading(key.value) || (detail && isFailureHeading(`${key.value}: ${detail}`))) {
+            failed = true;
+            return visit.BREAK;
+          }
+        },
+      });
+      return !failed && isMetadata(doc.toJS());
     }
     if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
