@@ -288,7 +288,8 @@ function isMetadata(value: unknown, depth = 0, prompt = false): boolean {
   return (Array.isArray(value) ? value : [value]).every(entry => {
     if (Array.isArray(entry)) return isMetadata(entry, depth + 1, prompt);
     if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim(), field);
-    if ([entry?.success, entry?.ok].some(flag => flag === false || flag === 0)) return false;
+    if ([entry?.success, entry?.ok].some(flag =>
+      flag === false || flag === 0 || (typeof flag === 'string' && /^(?:false|0)$/i.test(flag.trim())))) return false;
     // FastAPI uses a list of field diagnostics instead of a single error string.
     if (Array.isArray(entry?.detail) && entry.detail.some((issue: unknown) =>
       issue && typeof issue === 'object' && 'loc' in issue && Array.isArray(issue.loc) &&
@@ -300,7 +301,7 @@ function isMetadata(value: unknown, depth = 0, prompt = false): boolean {
     if (entry?.message || entry?.detail) statuses.push(entry.code);
     if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), 'status'))) return false;
     // Follow diagnostic fields only. Prompt settings can contain unrelated status codes.
-    return [entry?.message, entry?.detail, entry?.cause, entry?.response].every(field => {
+    return [entry?.message, entry?.detail, entry?.cause, entry?.response, entry?.exception].every(field => {
       if (typeof field === 'string') return !isFailureHeading(field.trim());
       return field === undefined || isMetadata(field, depth + 1);
     });

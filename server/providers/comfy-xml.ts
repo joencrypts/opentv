@@ -30,10 +30,11 @@ export function isXmlMetadata(text: string, isFailureHeading: (text: string, fie
     if (closing) {
       if (attributes || empty || stack.pop() !== name) return false;
     } else {
-      // Match storage errors and SOAP faults by local name. Keep the full
+      // Match storage errors and SOAP or XML-RPC faults by local name. Keep the full
       // name on the stack so opening and closing prefixes still have to match.
       const local = localName(name);
-      if (/^(?:html|errors?)$/i.test(local) || (/^fault$/i.test(local) && (!stack.length || /^body$/i.test(field)))) return false;
+      if (/^(?:html|errors?)$/i.test(local)) return false;
+      if (/^fault$/i.test(local) && (!stack.length || /^(?:body|methodResponse)$/i.test(field))) return false;
       // Consume complete quoted values so an example inside a prompt isn't another attribute.
       for (const [, key, value] of attributes.matchAll(/([\w:.-]+)\s*=\s*("[^"]*"|'[^']*')/g)) {
         if (!key.startsWith('xmlns:') && isFailure(localName(key), value.slice(1, -1).trim())) return false;
