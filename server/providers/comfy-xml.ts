@@ -1,6 +1,13 @@
-import { diagnosticFields, resultFields } from './comfy-transfer-errors.ts';
+import { diagnosticFields, isFailedFlag, isFailureState, resultFields } from './comfy-transfer-errors.ts';
 
-const textFields = new Set([...diagnosticFields, ...resultFields]);
+// Decode once, after parsing tags. A numeric reference can be a line
+// break in a diagnostic, but an escaped tag must never become markup.
+function decodeReferences(text: string) {
+  return text.replace(/&#(x[\da-fA-F]+|\d+);/g, (ref, digits: string) => {
+    const code = digits.startsWith('x') ? parseInt(digits.slice(1), 16) : Number(digits);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : ref;
+  }).trim();
+}
 
 // Accept only a single, balanced metadata tree. A closing root tag alone
 // doesn't distinguish a complete document from a broken nested element.
@@ -8,7 +15,11 @@ export function isXmlMetadata(text: string, isFailureHeading: (text: string, fie
   const localName = (name: string) => name.slice(name.lastIndexOf(':') + 1);
 
   function isFailure(field: string, value: string) {
-    if (textFields.has(field.toLowerCase())) return isFailureHeading(value);
+    field = field.toLowerCase();
+    value = decodeReferences(value);
+    if (field === 'failed') return isFailedFlag(value);
+    if (resultFields.includes(field)) return isFailureState(value) || isFailureHeading(value);
+    if (diagnosticFields.includes(field)) return isFailureHeading(value);
     // Keep numbers from fields such as width and seed out of the status check.
     if (/^(?:status|status_str|status_?code|code)$/i.test(field)) return isFailureHeading(value, 'status');
     const disabled = /^(?:false|0)$/i.test(value);
@@ -17,14 +28,14 @@ export function isXmlMetadata(text: string, isFailureHeading: (text: string, fie
   }
 
   const xml = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, data?: string) =>
-    data?.replaceAll('<', '&lt;') ?? '').trim().replace(/^<\?xml\s[^>]*\?>\s*/i, '');
+    data?.replaceAll('&', '&amp;').replaceAll('<', '&lt;') ?? '').trim().replace(/^<\?xml\s[^>]*\?>\s*/i, '');
   const tag = /<(\/?)([a-z_:][\w:.-]*)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/iy;
   const stack: string[] = [];
   let start = 0;
   while (start < xml.length) {
     const next = xml.indexOf('<', start);
     if (next < 0 || (!stack.length && next !== 0)) return false;
-    const value = xml.slice(start, next).trim();
+    const value = xml.slice(start, next);
     const field = localName(stack.at(-1) ?? '');
     if (isFailure(field, value)) return false;
     tag.lastIndex = next;
@@ -41,7 +52,7 @@ export function isXmlMetadata(text: string, isFailureHeading: (text: string, fie
       if (/^fault$/i.test(local) && (!stack.length || /^(?:body|methodResponse)$/i.test(field))) return false;
       // Consume complete quoted values so an example inside a prompt isn't another attribute.
       for (const [, key, value] of attributes.matchAll(/([\w:.-]+)\s*=\s*("[^"]*"|'[^']*')/g)) {
-        if (!key.startsWith('xmlns:') && isFailure(localName(key), value.slice(1, -1).trim())) return false;
+        if (!key.startsWith('xmlns:') && isFailure(localName(key), value.slice(1, -1))) return false;
       }
       if (!empty) stack.push(name);
     }

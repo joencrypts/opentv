@@ -4,7 +4,8 @@ import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isExtraMovie, isMediaContent, isTensorSidecar, probeOutputKind } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
 import {
-  diagnosticFields, isHttpErrorDetail, isScenePrompt, isSerializedTransferFailure, isTransferCode, isTransferFailure,
+  diagnosticFields, isFailedFlag, isFailureState, isHttpErrorDetail, isScenePrompt,
+  isSerializedTransferFailure, isTransferCode, isTransferFailure,
 } from './comfy-transfer-errors.ts';
 import { isXmlMetadata } from './comfy-xml.ts';
 import { isMetadataTree, isYamlMetadata } from './comfy-yaml.ts';
@@ -296,7 +297,7 @@ function isMetadata(value: unknown, depth = 0, prompt = false): boolean {
     if (Array.isArray(entry?.detail) && entry.detail.some((issue: unknown) =>
       issue && typeof issue === 'object' && 'loc' in issue && Array.isArray(issue.loc) &&
       'msg' in issue && typeof issue.msg === 'string')) return false;
-    if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
+    if (isFailedFlag(entry?.failed) || hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
     if (isSerializedTransferFailure(entry)) return false;
     const statuses = [entry?.status, entry?.status_str, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
@@ -318,9 +319,16 @@ function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 
   // same response consistently in plain text, messages and status fields.
   text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/[.!?]+$/, '');
   const line = text.replace(/^(["'])(.*)\1$/, '$2').trim();
+  // Check both the class (e.g. FileNotFoundError) and its message.
+  // "RuntimeError: Download failed on a billboard" is still prose.
+  const cause = /^(?:[Ee]xception|[A-Z]\w*(?:Error|Exception)):\s*(.+)$/.exec(line);
+  return isFailureLine(line, field) || (!!cause && isFailureLine(cause[1], field));
+}
+
+function isFailureLine(line: string, field: 'status' | 'prompt' | 'output'): boolean {
   if (isTransferFailure(line)) return true;
   if (/^cannot get \/\S*$/i.test(line)) return true;
-  text = line.replace(/^["']+|["'.!?]+$/g, '').trim();
+  let text = line.replace(/^["']+|["'.!?]+$/g, '').trim();
   // Python and Node prefix the same file error differently. Inspect the
   // diagnostic before splitting on the colon that introduces the path.
   if (/^(?:\[errno \d+\]\s+|E[A-Z]+:\s*)(?:no such file or directory|permission denied|not a directory|is a directory)\b/i.test(text)) return true;
@@ -328,7 +336,7 @@ function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 
   const promptStatus = field === 'prompt' && /^http\s+[45]\d\d\s+\S/i.test(text);
   if (promptStatus) text = text.replace(/^http\s+/i, '');
   else if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
-  if (field === 'status' && /^(?:(?:fail(?:ed|ure)?|error|cancelled|canceled|timeout|timed out|aborted)$|[45]\d\d\b)/i.test(text)) return true;
+  if (field === 'status' && (isFailureState(text) || /^[45]\d\d\b/.test(text))) return true;
   // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
   if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
   // In a named prompt a dash can introduce a subtitle. Check its full text
@@ -412,8 +420,6 @@ function isYamlDiagnostic(name: string, value: unknown) {
   if (value === null && (name === 'locked' || name === 'conflict')) return false;
   const flag = typeof value === 'boolean' || value === 0 || value === 1 || /^(?:true|false|[01])$/i.test(detail);
   if (flag && /^[a-z]+$/i.test(name) && httpErrors.has(name.toLowerCase())) return false;
-  // YAML parses a traceback's final line as an exception name and a message.
-  if (detail && /^(?:[Ee]xception|[A-Z]\w*(?:Error|Exception))$/.test(name) && isFailureHeading(detail)) return true;
   // "404: Not Found" is a failure, but 404 can also be a frame number.
   if (/^[45]\d\d$/.test(name)) return !!detail && isFailureHeading(`${name} ${detail}`);
   return isFailureHeading(name) || (!!detail && isFailureHeading(`${name}: ${detail}`));

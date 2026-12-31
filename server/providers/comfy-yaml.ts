@@ -1,5 +1,5 @@
 import { isMap, isSeq, parseDocument, visit } from 'yaml';
-import { resultFields } from './comfy-transfer-errors.ts';
+import { isFailureState, resultFields } from './comfy-transfer-errors.ts';
 
 export function isYamlMetadata(
   text: string,
@@ -31,6 +31,15 @@ export function isYamlMetadata(
   return !folded || isMetadataTree(doc.toJS(), isMetadata, isDiagnostic);
 }
 
+// ComfyUI sends { type, data } events and stores [type, data] in history.
+// Require an exception payload so an ordinary label is not an error.
+function isExecutionError(item: object) {
+  const [type, data] = Array.isArray(item) ? item
+    : ['type' in item && item.type, 'data' in item ? item.data : item];
+  return type === 'execution_error' && data && typeof data === 'object'
+    && ('exception_type' in data || 'exception_message' in data);
+}
+
 // JSONL and YAML can both wrap failed jobs inside objects or result lists.
 // Only YAML treats a diagnostic heading as a mapping key.
 export function isMetadataTree(
@@ -45,13 +54,17 @@ export function isMetadataTree(
     const item = pending.pop();
     if (!item || typeof item !== 'object' || seen.has(item)) continue;
     seen.add(item);
+    if (isExecutionError(item)) return false;
     const list = Array.isArray(item);
     if (!list && item !== root && !isMetadata(item)) return false;
     for (const [name, field] of Object.entries(item)) {
       if (!list && isDiagnostic?.(name, field)) return false;
       // A single result can carry the same failure heading as a list entry.
       // Keep numeric settings out of the text check, even for an HTTP-like value.
-      if (resultFields.includes(name) && (typeof field === 'string' || Array.isArray(field)) && !isMetadata(field)) return false;
+      if (resultFields.includes(name) && (typeof field === 'string' || Array.isArray(field))) {
+        const results = Array.isArray(field) ? field : [field];
+        if (results.some(isFailureState) || !isMetadata(field)) return false;
+      }
       if (field && typeof field === 'object') pending.push(field);
     }
   }
