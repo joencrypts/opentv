@@ -1,10 +1,14 @@
+import { diagnosticFields, resultFields } from './comfy-transfer-errors.ts';
+
+const textFields = new Set([...diagnosticFields, ...resultFields]);
+
 // Accept only a single, balanced metadata tree. A closing root tag alone
 // doesn't distinguish a complete document from a broken nested element.
 export function isXmlMetadata(text: string, isFailureHeading: (text: string, field?: 'status') => boolean) {
   const localName = (name: string) => name.slice(name.lastIndexOf(':') + 1);
 
   function isFailure(field: string, value: string) {
-    if (/^(?:message|detail)$/i.test(field)) return isFailureHeading(value);
+    if (textFields.has(field.toLowerCase())) return isFailureHeading(value);
     // Keep numbers from fields such as width and seed out of the status check.
     if (/^(?:status|status_str|status_?code|code)$/i.test(field)) return isFailureHeading(value, 'status');
     const disabled = /^(?:false|0)$/i.test(value);

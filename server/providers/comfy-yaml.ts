@@ -1,4 +1,5 @@
 import { isMap, isSeq, parseDocument, visit } from 'yaml';
+import { resultFields } from './comfy-transfer-errors.ts';
 
 export function isYamlMetadata(
   text: string,
@@ -48,9 +49,9 @@ export function isMetadataTree(
     if (!list && item !== root && !isMetadata(item)) return false;
     for (const [name, field] of Object.entries(item)) {
       if (!list && isDiagnostic?.(name, field)) return false;
-      // Check result strings as output even when the same list is aliased
-      // elsewhere. A prompt list can legitimately quote an error heading.
-      if ((name === 'result' || name === 'results') && Array.isArray(field) && !isMetadata(field)) return false;
+      // A single result can carry the same failure heading as a list entry.
+      // Keep numeric settings out of the text check, even for an HTTP-like value.
+      if (resultFields.includes(name) && (typeof field === 'string' || Array.isArray(field)) && !isMetadata(field)) return false;
       if (field && typeof field === 'object') pending.push(field);
     }
   }

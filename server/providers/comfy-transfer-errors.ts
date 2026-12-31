@@ -1,3 +1,8 @@
+// XML exposes both diagnostics and results as text. JSONL and YAML can
+// also use result lists. Keep these fields separate from prompts and settings.
+export const diagnosticFields: readonly string[] = ['message', 'detail', 'cause', 'response', 'exception'];
+export const resultFields: readonly string[] = ['result', 'results'];
+
 // Error.message is often non-enumerable. A serialized Node error can
 // therefore have only a code, either on the error or on its cause.
 export function isTransferCode(value: unknown) {

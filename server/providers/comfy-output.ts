@@ -3,7 +3,9 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isExtraMovie, isMediaContent, isTensorSidecar, probeOutputKind } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
-import { isHttpErrorDetail, isScenePrompt, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
+import {
+  diagnosticFields, isHttpErrorDetail, isScenePrompt, isSerializedTransferFailure, isTransferCode, isTransferFailure,
+} from './comfy-transfer-errors.ts';
 import { isXmlMetadata } from './comfy-xml.ts';
 import { isMetadataTree, isYamlMetadata } from './comfy-yaml.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
@@ -301,7 +303,8 @@ function isMetadata(value: unknown, depth = 0, prompt = false): boolean {
     if (entry?.message || entry?.detail) statuses.push(entry.code);
     if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), 'status'))) return false;
     // Follow diagnostic fields only. Prompt settings can contain unrelated status codes.
-    return [entry?.message, entry?.detail, entry?.cause, entry?.response, entry?.exception].every(field => {
+    return diagnosticFields.every(name => {
+      const field = entry?.[name];
       if (typeof field === 'string') return !isFailureHeading(field.trim());
       return field === undefined || isMetadata(field, depth + 1);
     });
