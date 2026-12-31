@@ -7,7 +7,7 @@ export function isYamlMetadata(
 ) {
   const doc = parseDocument(text, { logLevel: 'silent' });
   if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
-  if (!validMappings(doc.toJS(), isMetadata, isDiagnostic)) return false;
+  if (!isMetadataTree(doc.toJS(), isMetadata, isDiagnostic)) return false;
 
   // Folding can hide a failure heading by joining it to a stack frame.
   // Recheck the first physical lines in their original fields, including
@@ -27,16 +27,17 @@ export function isYamlMetadata(
       }
     },
   });
-  return !folded || validMappings(doc.toJS(), isMetadata, isDiagnostic);
+  return !folded || isMetadataTree(doc.toJS(), isMetadata, isDiagnostic);
 }
 
-function validMappings(
+// JSONL and YAML can both wrap failed jobs inside objects or result lists.
+// Only YAML treats a diagnostic heading as a mapping key.
+export function isMetadataTree(
   root: unknown,
   isMetadata: (value: unknown) => boolean,
-  isDiagnostic: (name: string, value: unknown) => boolean,
+  isDiagnostic?: (name: string, value: unknown) => boolean,
 ) {
-  // Check decoded mappings so aliases, false flags and empty collections
-  // have the same meaning in nested job reports as at the document root.
+  if (!isMetadata(root)) return false;
   const pending: unknown[] = [root];
   const seen = new Set<object>();
   while (pending.length) {
@@ -44,9 +45,9 @@ function validMappings(
     if (!item || typeof item !== 'object' || seen.has(item)) continue;
     seen.add(item);
     const list = Array.isArray(item);
-    if ((!list || item === root) && !isMetadata(item)) return false;
+    if (!list && item !== root && !isMetadata(item)) return false;
     for (const [name, field] of Object.entries(item)) {
-      if (!list && isDiagnostic(name, field)) return false;
+      if (!list && isDiagnostic?.(name, field)) return false;
       if (field && typeof field === 'object') pending.push(field);
     }
   }

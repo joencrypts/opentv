@@ -247,6 +247,10 @@ for (const engine of ['comfyui', 'freevideo']) {
     ['text/x-yml', '- locked: 0\n- locked: 1\n- locked: "false"\n- conflict: "true"'],
     ['application/yaml; charset=utf-8', 'locked:\nconflict:\nsampler:\nprompt: >\n  TypeError: fetch failed\n  on a neon sign'],
     ['application/jsonl', '{"seed":42}\n{"fps":24}'],
+    ['text/ndjson', '{"progress":100}\n{"results":[{"error":false,"errors":[]},{"prompt":"Bad Gateway","seed":503}]}'],
+    ['application/x-jsonl', 'false\nnull\n{"settings":{"prompts":["Bad Gateway","Download failed"]}}'],
+    ['text/xml; charset=utf-8', '<settings><Fault>geology</Fault></settings>'],
+    ['text/yaml; charset=utf-8', 'Exception: Bad Gateway on a billboard\nprompt: "RuntimeError: Download failed"'],
   ]) {
     for (const typedFirst of [true, false]) {
       it(`${engine} keeps duplicate ${format} sidecars out of video slots (typed first: ${typedFirst})`, async t => {
@@ -313,6 +317,16 @@ for (const engine of ['comfyui', 'freevideo']) {
         ['empty heading', 'application/yaml', 'Bad Gateway:'],
         ['unavailable', 'application/yaml', 'Service Unavailable:'],
         ['nested heading', 'application/yaml', '- response:\n    Bad Gateway:'],
+        ['exception', 'application/yaml', 'Exception: Bad Gateway'],
+        ['runtime error', 'application/yaml', 'RuntimeError: Download failed'],
+        ['HTTP exception', 'application/yaml', 'HTTPError: Service Unavailable'],
+        ['nested folded exception', 'text/yaml', 'job:\n  RuntimeError: >\n    Download failed\n    retry later'],
+        ['JSONL job', 'application/jsonl', '{"progress":20}\n{"job":{"status":"failed"}}'],
+        ['JSONL results', 'application/x-ndjson', '{"progress":20}\r\n{"results":[{"ok":true},{"error":"missing clip"}]}'],
+        ['JSONL list', 'text/jsonlines', '{"progress":20}\n[{"jobs":[[{"result":{"success":false}}]]}]'],
+        ['JSONL scalar', 'text/jsonl', '{"progress":20}\n"Bad Gateway"'],
+        ['standalone fault', 'application/xml', '<Fault><faultcode>Server</faultcode><faultstring>Bad Gateway</faultstring></Fault>'],
+        ['qualified fault', 'text/xml', '<?xml version="1.0"?><s:Fault xmlns:s="urn:soap"/>'],
         ['storage', 'application/xml', '<s3:Error xmlns:s3="urn:storage"><s3:Code>NoSuchKey</s3:Code></s3:Error>'],
         ['SOAP', 'application/xml', '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">' +
           '<s:Body><s:Fault><faultcode>s:Server</faultcode><faultstring>Missing</faultstring></s:Fault></s:Body></s:Envelope>'],

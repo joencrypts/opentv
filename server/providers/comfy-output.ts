@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isExtraMovie, isMediaContent, isTensorSidecar, probeOutputKind } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
 import { isHttpErrorDetail, isScenePrompt, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
-import { isYamlMetadata } from './comfy-yaml.ts';
+import { isMetadataTree, isYamlMetadata } from './comfy-yaml.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader } from '../media/validate-media.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
@@ -427,7 +427,7 @@ function isXmlMetadata(text: string) {
       // Match storage errors and SOAP faults by local name. Keep the full
       // name on the stack so opening and closing prefixes still have to match.
       const local = name.slice(name.lastIndexOf(':') + 1);
-      if (/^(?:html|errors?)$/i.test(local) || (/^body$/i.test(field) && /^fault$/i.test(local))) return false;
+      if (/^(?:html|errors?)$/i.test(local) || (/^fault$/i.test(local) && (!stack.length || /^body$/i.test(field)))) return false;
       if (!empty) stack.push(name);
     }
     start = tag.lastIndex;
@@ -443,6 +443,8 @@ function isYamlDiagnostic(name: string, value: unknown) {
   if (value === null && (name === 'locked' || name === 'conflict')) return false;
   const flag = typeof value === 'boolean' || value === 0 || value === 1 || /^(?:true|false|[01])$/i.test(detail);
   if (flag && /^[a-z]+$/i.test(name) && httpErrors.has(name.toLowerCase())) return false;
+  // YAML parses a traceback's final line as an exception name and a message.
+  if (detail && /^(?:Exception|[A-Z]\w*(?:Error|Exception))$/.test(name) && isFailureHeading(detail)) return true;
   // "404: Not Found" is a failure, but 404 can also be a frame number.
   if (/^[45]\d\d$/.test(name)) return !!detail && isFailureHeading(`${name} ${detail}`);
   return isFailureHeading(name) || (!!detail && isFailureHeading(`${name}: ${detail}`));
@@ -568,7 +570,9 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     // it before trying filename guesses or treating a prompt as arbitrary text.
     if (structured === 'xml') return isXmlMetadata(text);
     if (structured === 'yaml') return isYamlMetadata(text, isMetadata, isYamlDiagnostic);
-    if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
+    if (structured === 'lines') {
+      return text.split(/\r?\n/).every(line => !line.trim() || isMetadataTree(JSON.parse(line), isMetadata));
+    }
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
     if ((generic && !json) || plain) {
       const numeric = isStreamNumber(name, text);
