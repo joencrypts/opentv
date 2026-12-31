@@ -337,7 +337,7 @@ function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 
   const message = heading.replace(/^error\s+/, '');
   const separated = /^[45]\d\d\s*[-\u2013\u2014]\s*/.exec(message);
   const reason = separated ? message.slice(separated[0].length) : message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
-  if (httpErrors.has(reason) || reason === 'gateway time-out') return true;
+  if (httpErrors.has(reason) || reason === 'gateway time-out' || reason === 'gateway error') return true;
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
@@ -424,7 +424,10 @@ function isXmlMetadata(text: string) {
     if (closing) {
       if (attributes || empty || stack.pop() !== name) return false;
     } else {
-      if (/^(?:html|error|errors)$/i.test(name)) return false;
+      // Match storage errors and SOAP faults by local name. Keep the full
+      // name on the stack so opening and closing prefixes still have to match.
+      const local = name.slice(name.lastIndexOf(':') + 1);
+      if (/^(?:html|errors?)$/i.test(local) || (/^body$/i.test(field) && /^fault$/i.test(local))) return false;
       if (!empty) stack.push(name);
     }
     start = tag.lastIndex;
@@ -555,7 +558,11 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       const doc = parseDocument(text, { logLevel: 'silent' });
       if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
       // Allow ordinary anchors under the parser's bounded alias limit.
-      return isMetadata(doc.toJS());
+      const data = doc.toJS();
+      // A diagnostic like "Bad Gateway: upstream unavailable" parses as a
+      // mapping. Leave explicit error fields (including false) to isMetadata.
+      if (isMap(doc.contents) && Object.keys(data).some(key => key !== 'error' && isFailureHeading(key))) return false;
+      return isMetadata(data);
     }
     if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();

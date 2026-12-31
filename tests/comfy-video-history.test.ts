@@ -236,7 +236,9 @@ for (const engine of ['comfyui', 'freevideo']) {
 for (const engine of ['comfyui', 'freevideo']) {
   for (const [format, body] of [
     ['application/xml', '<job><seed>42</seed></job>'],
+    ['text/xml', '<m:job xmlns:m="urn:meta"><m:seed>42</m:seed></m:job>'],
     ['application/yaml', 'seed: 42\nfps: 24'],
+    ['text/yaml', 'error: false\nseed: 42'],
     ['application/jsonl', '{"seed":42}\n{"fps":24}'],
   ]) {
     for (const typedFirst of [true, false]) {
@@ -256,6 +258,45 @@ for (const engine of ['comfyui', 'freevideo']) {
         assert.deepEqual(await read(), clips);
       });
     }
+  }
+}
+
+for (const engine of ['comfyui', 'freevideo']) {
+  for (const slot of [0, 1]) {
+    it(`${engine} rejects diagnostics in a duplicate render at slot ${slot}`, async t => {
+      const { files, clips, save, previous, read, reset, downloads } = await videoBatch(t, engine);
+      const render = files[slot];
+      render.filename = 'render';
+      render.header = 'application/octet-stream';
+      const names = files.map(file => file.filename);
+      const duplicate: File = { filename: render.filename };
+      files.push(duplicate);
+      for (const [label, format, body] of [
+        ['gateway', 'application/yaml', '502 Bad Gateway: upstream unavailable'],
+        ['proxy', 'application/yaml', 'Gateway error: upstream unavailable'],
+        ['download', 'application/yaml', 'Download failed: missing clip'],
+        ['traceback', 'application/yaml', 'Traceback (most recent call last):\n  File "render.py", line 7'],
+        ['storage', 'application/xml', '<s3:Error xmlns:s3="urn:storage"><s3:Code>NoSuchKey</s3:Code></s3:Error>'],
+        ['SOAP', 'application/xml', '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">' +
+          '<s:Body><s:Fault><faultcode>s:Server</faultcode><faultstring>Missing</faultstring></s:Fault></s:Body></s:Envelope>'],
+      ]) {
+        await t.test(label, async () => {
+          await reset();
+          downloads.length = 0;
+          duplicate.format = format;
+          render.clip = Buffer.from(body);
+          await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+          assert.deepEqual(await read(), previous);
+          assert.deepEqual(downloads, names);
+
+          render.clip = clips[slot];
+          downloads.length = 0;
+          await save();
+          assert.deepEqual(downloads, names);
+          assert.deepEqual(await read(), clips);
+        });
+      }
+    });
   }
 }
 
