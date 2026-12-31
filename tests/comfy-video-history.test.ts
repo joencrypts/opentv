@@ -240,6 +240,10 @@ for (const engine of ['comfyui', 'freevideo']) {
     ['application/yaml', 'seed: 42\nfps: 24'],
     ['text/yaml', 'error: false\nseed: 42'],
     ['application/x-yaml', '- error: false\n- prompt: "TypeError: fetch failed on a sign"'],
+    ['text/x-yaml', 'seed: 42\nlocked: false\nconflict: false'],
+    ['text/yml', 'prompt: |\n  TypeError: fetch failed\n  on a neon sign\njob: { error: null, errors: [] }'],
+    ['application/yml', '- job: { error: false }\n- job: { error: "", errors: {} }\n- 404: scene number'],
+    ['application/x-yml', 'disabled: &off false\nlocked: *off\njob: { error: *off }\nseed: 42'],
     ['application/jsonl', '{"seed":42}\n{"fps":24}'],
   ]) {
     for (const typedFirst of [true, false]) {
@@ -272,7 +276,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       const names = files.map(file => file.filename);
       const duplicate: File = { filename: render.filename };
       files.push(duplicate);
-      for (const [label, format, body] of [
+      for (const [label, format, body, typedFirst] of [
         ['gateway', 'application/yaml', '502 Bad Gateway: upstream unavailable'],
         ['proxy', 'application/yaml', 'Gateway error: upstream unavailable'],
         ['download', 'application/yaml', 'Download failed: missing clip'],
@@ -284,14 +288,27 @@ for (const engine of ['comfyui', 'freevideo']) {
         ['sequence', 'application/yaml', '- seed: 42\n- TypeError: fetch failed'],
         ['nested sequence', 'application/yaml', '- [ { AxiosError: Request failed with status code 404 } ]'],
         ['quoted', 'application/yaml', '"TypeError": "fetch failed"'],
+        ['status', 'application/yaml', '404: Not Found'],
+        ['status typed first', 'application/yaml', '404: Not Found', true],
+        ['status in sequence', 'application/yaml', '- 502: Bad Gateway'],
+        ['fetch stack', 'application/yaml', 'TypeError: fetch failed\n  at fetch (render.js:22:3)'],
+        ['undici stack', 'application/yaml', '- SocketError: other side closed\n    at Socket.end (stream.js:2:1)'],
+        ['axios stack', 'application/yaml', 'AxiosError: Request failed with status code 502\r\n  at settle (axios.js:1:2)'],
+        ['nested error', 'application/yaml', 'result:\n  error: file missing'],
+        ['failed job', 'application/yaml', 'job:\n  status: failed\n  error: download failed'],
+        ['nested errors', 'application/yaml', '- result: { errors: [file missing] }'],
+        ['nested status', 'application/yaml', 'job: { status: failed, message: transfer failed }'],
+        ['nested response', 'application/yaml', 'job: { response: { message: Bad Gateway } }'],
+        ['folded stack', 'application/yaml', 'AxiosError: >\n  Request failed with status code 502\n  at settle (axios.js:1:2)'],
         ['storage', 'application/xml', '<s3:Error xmlns:s3="urn:storage"><s3:Code>NoSuchKey</s3:Code></s3:Error>'],
         ['SOAP', 'application/xml', '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">' +
           '<s:Body><s:Fault><faultcode>s:Server</faultcode><faultstring>Missing</faultstring></s:Fault></s:Body></s:Envelope>'],
-      ]) {
+      ] as const) {
         await t.test(label, async () => {
           await reset();
           downloads.length = 0;
-          duplicate.format = format;
+          render.format = typedFirst ? format : undefined;
+          duplicate.format = typedFirst ? undefined : format;
           render.clip = Buffer.from(body);
           await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
           assert.deepEqual(await read(), previous);

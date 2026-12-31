@@ -1,10 +1,10 @@
-import { isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isExtraMovie, isMediaContent, isTensorSidecar, probeOutputKind } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
 import { isHttpErrorDetail, isScenePrompt, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
+import { isYamlMetadata } from './comfy-yaml.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader } from '../media/validate-media.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
@@ -435,6 +435,17 @@ function isXmlMetadata(text: string) {
   return !!xml && !stack.length;
 }
 
+function isYamlDiagnostic(name: string, value: unknown) {
+  // isMetadata checks explicit error fields. Boolean settings such as
+  // "locked" and "conflict" can share a name with an HTTP reason phrase.
+  if (name === 'error' || name === 'errors') return false;
+  if ((typeof value === 'boolean' || value === null) && httpErrors.has(name.toLowerCase())) return false;
+  const detail = typeof value === 'string' ? value.trim() : '';
+  // "404: Not Found" is a failure, but 404 can also be a frame number.
+  if (/^[45]\d\d$/.test(name)) return !!detail && isFailureHeading(`${name} ${detail}`);
+  return isFailureHeading(name) || (!!detail && isFailureHeading(`${name}: ${detail}`));
+}
+
 function structuredFormat(type: string) {
   if (/^(?:application|text)\/(?:x-)?ya?ml$/.test(type)) return 'yaml';
   if (/^(?:application|text)\/(?:x-)?(?:ndjson|jsonl|jsonlines)$/.test(type)) return 'lines';
@@ -554,24 +565,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     // A structured history format survives a generic download header. Parse
     // it before trying filename guesses or treating a prompt as arbitrary text.
     if (structured === 'xml') return isXmlMetadata(text);
-    if (structured === 'yaml') {
-      const doc = parseDocument(text, { logLevel: 'silent' });
-      if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
-      // YAML parses "TypeError: fetch failed" as a pair, even in a list.
-      // Check the whole diagnostic without treating ordinary values as errors.
-      let failed = false;
-      visit(doc, {
-        Pair(_, { key, value }) {
-          if (!isScalar(key) || typeof key.value !== 'string' || key.value === 'error') return;
-          const detail = isScalar(value) && typeof value.value === 'string' ? value.value : '';
-          if (isFailureHeading(key.value) || (detail && isFailureHeading(`${key.value}: ${detail}`))) {
-            failed = true;
-            return visit.BREAK;
-          }
-        },
-      });
-      return !failed && isMetadata(doc.toJS());
-    }
+    if (structured === 'yaml') return isYamlMetadata(text, isMetadata, isYamlDiagnostic);
     if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
     if ((generic && !json) || plain) {
