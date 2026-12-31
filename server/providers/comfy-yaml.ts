@@ -1,4 +1,4 @@
-import { isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
+import { isMap, isSeq, parseDocument, visit } from 'yaml';
 
 export function isYamlMetadata(
   text: string,
@@ -7,29 +7,36 @@ export function isYamlMetadata(
 ) {
   const doc = parseDocument(text, { logLevel: 'silent' });
   if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
+  if (!validMappings(doc.toJS(), isMetadata, isDiagnostic)) return false;
 
-  // YAML folds indented stack frames into the exception message. Check the
-  // original first line with its key, never lines inside a prompt on their own.
-  let failed = false;
+  // Folding can hide a failure heading by joining it to a stack frame.
+  // Recheck the first physical lines in their original fields, including
+  // aliases and sequences. A prompt quoting an exception stays a prompt.
+  let folded = false;
   visit(doc, {
-    Pair(_, { key, value }) {
-      if (!isScalar(key) || !isScalar(value) || typeof value.value !== 'string' || !value.range) return;
-      if (value.type !== 'PLAIN' && value.type !== 'BLOCK_FOLDED') return;
-      const source = text.slice(value.range[0], value.range[1]);
-      if (!/[\r\n]/.test(source)) return;
-      const lines = source.split(/\r?\n/, 2);
-      const first = value.type === 'BLOCK_FOLDED' ? lines[1] : lines[0];
-      if (first && isDiagnostic(String(key.value), first.trim())) {
-        failed = true;
-        return visit.BREAK;
+    Scalar(key, node) {
+      if (key === 'key' || node.type === 'BLOCK_LITERAL' || typeof node.value !== 'string' || !node.range) return;
+      let source = text.slice(node.range[0], node.range[1]);
+      if (!source.includes('\n')) return;
+      if (node.type === 'BLOCK_FOLDED') source = source.slice(source.indexOf('\n') + 1);
+      else if (node.type === 'QUOTE_SINGLE' || node.type === 'QUOTE_DOUBLE') source = source.slice(1, -1);
+      const first = source.trimStart().split(/\r?\n/, 1)[0].trim();
+      if (first && first !== node.value.trim()) {
+        node.value = first;
+        folded = true;
       }
     },
   });
-  if (failed) return false;
+  return !folded || validMappings(doc.toJS(), isMetadata, isDiagnostic);
+}
 
+function validMappings(
+  root: unknown,
+  isMetadata: (value: unknown) => boolean,
+  isDiagnostic: (name: string, value: unknown) => boolean,
+) {
   // Check decoded mappings so aliases, false flags and empty collections
   // have the same meaning in nested job reports as at the document root.
-  const root = doc.toJS();
   const pending: unknown[] = [root];
   const seen = new Set<object>();
   while (pending.length) {

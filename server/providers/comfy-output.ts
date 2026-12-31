@@ -436,11 +436,13 @@ function isXmlMetadata(text: string) {
 }
 
 function isYamlDiagnostic(name: string, value: unknown) {
-  // isMetadata checks explicit error fields. Boolean settings such as
-  // "locked" and "conflict" can share a name with an HTTP reason phrase.
+  // isMetadata checks explicit error fields. An empty HTTP heading like
+  // "Bad Gateway:" is a failure, even though YAML gives it a null value.
   if (name === 'error' || name === 'errors') return false;
-  if ((typeof value === 'boolean' || value === null) && httpErrors.has(name.toLowerCase())) return false;
   const detail = typeof value === 'string' ? value.trim() : '';
+  if (value === null && (name === 'locked' || name === 'conflict')) return false;
+  const flag = typeof value === 'boolean' || value === 0 || value === 1 || /^(?:true|false|[01])$/i.test(detail);
+  if (flag && /^[a-z]+$/i.test(name) && httpErrors.has(name.toLowerCase())) return false;
   // "404: Not Found" is a failure, but 404 can also be a frame number.
   if (/^[45]\d\d$/.test(name)) return !!detail && isFailureHeading(`${name} ${detail}`);
   return isFailureHeading(name) || (!!detail && isFailureHeading(`${name}: ${detail}`));
