@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isExtraMovie, isMediaContent, isTensorSidecar, probeOutputKind } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
 import { isHttpErrorDetail, isScenePrompt, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
+import { isXmlMetadata } from './comfy-xml.ts';
 import { isMetadataTree, isYamlMetadata } from './comfy-yaml.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader } from '../media/validate-media.ts';
@@ -294,7 +295,7 @@ function isMetadata(value: unknown, depth = 0, prompt = false): boolean {
       'msg' in issue && typeof issue.msg === 'string')) return false;
     if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
     if (isSerializedTransferFailure(entry)) return false;
-    const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
+    const statuses = [entry?.status, entry?.status_str, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
     if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), 'status'))) return false;
@@ -399,42 +400,6 @@ function isSubtitleDocument(text: string) {
   return cues > 0;
 }
 
-// Accept only a single, balanced metadata tree. A closing root tag alone
-// doesn't distinguish a complete document from a broken nested element.
-function isXmlMetadata(text: string) {
-  const xml = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, data?: string) =>
-    data?.replaceAll('<', '&lt;') ?? '').trim().replace(/^<\?xml\s[^>]*\?>\s*/i, '');
-  const tag = /<(\/?)([a-z_:][\w:.-]*)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/iy;
-  const stack: string[] = [];
-  let start = 0;
-  while (start < xml.length) {
-    const next = xml.indexOf('<', start);
-    if (next < 0 || (!stack.length && next !== 0)) return false;
-    const value = xml.slice(start, next).trim();
-    const field = stack.at(-1)?.split(':').pop() ?? '';
-    if (/^(?:message|detail)$/i.test(field) && isFailureHeading(value)) return false;
-    // A provider can return just a status code with HTTP 200. Keep numbers
-    // from payload fields such as width and seed out of the status check.
-    if (/^(?:status|status_?code|code)$/i.test(field) && isFailureHeading(value, 'status')) return false;
-    if (/^(?:success|ok)$/i.test(field) && /^false$/i.test(value)) return false;
-    tag.lastIndex = next;
-    const match = tag.exec(xml);
-    if (!match) return false;
-    const [, closing, name, attributes, empty] = match;
-    if (closing) {
-      if (attributes || empty || stack.pop() !== name) return false;
-    } else {
-      // Match storage errors and SOAP faults by local name. Keep the full
-      // name on the stack so opening and closing prefixes still have to match.
-      const local = name.slice(name.lastIndexOf(':') + 1);
-      if (/^(?:html|errors?)$/i.test(local) || (/^fault$/i.test(local) && (!stack.length || /^body$/i.test(field)))) return false;
-      if (!empty) stack.push(name);
-    }
-    start = tag.lastIndex;
-  }
-  return !!xml && !stack.length;
-}
-
 function isYamlDiagnostic(name: string, value: unknown) {
   // isMetadata checks explicit error fields. An empty HTTP heading like
   // "Bad Gateway:" is a failure, even though YAML gives it a null value.
@@ -444,7 +409,7 @@ function isYamlDiagnostic(name: string, value: unknown) {
   const flag = typeof value === 'boolean' || value === 0 || value === 1 || /^(?:true|false|[01])$/i.test(detail);
   if (flag && /^[a-z]+$/i.test(name) && httpErrors.has(name.toLowerCase())) return false;
   // YAML parses a traceback's final line as an exception name and a message.
-  if (detail && /^(?:Exception|[A-Z]\w*(?:Error|Exception))$/.test(name) && isFailureHeading(detail)) return true;
+  if (detail && /^(?:[Ee]xception|[A-Z]\w*(?:Error|Exception))$/.test(name) && isFailureHeading(detail)) return true;
   // "404: Not Found" is a failure, but 404 can also be a frame number.
   if (/^[45]\d\d$/.test(name)) return !!detail && isFailureHeading(`${name} ${detail}`);
   return isFailureHeading(name) || (!!detail && isFailureHeading(`${name}: ${detail}`));
@@ -568,7 +533,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     if (!text) return plain && prompt;
     // A structured history format survives a generic download header. Parse
     // it before trying filename guesses or treating a prompt as arbitrary text.
-    if (structured === 'xml') return isXmlMetadata(text);
+    if (structured === 'xml') return isXmlMetadata(text, isFailureHeading);
     if (structured === 'yaml') return isYamlMetadata(text, isMetadata, isYamlDiagnostic);
     if (structured === 'lines') {
       return text.split(/\r?\n/).every(line => !line.trim() || isMetadataTree(JSON.parse(line), isMetadata));

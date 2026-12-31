@@ -1,0 +1,44 @@
+// Accept only a single, balanced metadata tree. A closing root tag alone
+// doesn't distinguish a complete document from a broken nested element.
+export function isXmlMetadata(text: string, isFailureHeading: (text: string, field?: 'status') => boolean) {
+  const localName = (name: string) => name.slice(name.lastIndexOf(':') + 1);
+
+  function isFailure(field: string, value: string) {
+    if (/^(?:message|detail)$/i.test(field)) return isFailureHeading(value);
+    // Keep numbers from fields such as width and seed out of the status check.
+    if (/^(?:status|status_str|status_?code|code)$/i.test(field)) return isFailureHeading(value, 'status');
+    return /^(?:success|ok)$/i.test(field) && /^false$/i.test(value);
+  }
+
+  const xml = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, data?: string) =>
+    data?.replaceAll('<', '&lt;') ?? '').trim().replace(/^<\?xml\s[^>]*\?>\s*/i, '');
+  const tag = /<(\/?)([a-z_:][\w:.-]*)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/iy;
+  const stack: string[] = [];
+  let start = 0;
+  while (start < xml.length) {
+    const next = xml.indexOf('<', start);
+    if (next < 0 || (!stack.length && next !== 0)) return false;
+    const value = xml.slice(start, next).trim();
+    const field = localName(stack.at(-1) ?? '');
+    if (isFailure(field, value)) return false;
+    tag.lastIndex = next;
+    const match = tag.exec(xml);
+    if (!match) return false;
+    const [, closing, name, attributes, empty] = match;
+    if (closing) {
+      if (attributes || empty || stack.pop() !== name) return false;
+    } else {
+      // Match storage errors and SOAP faults by local name. Keep the full
+      // name on the stack so opening and closing prefixes still have to match.
+      const local = localName(name);
+      if (/^(?:html|errors?)$/i.test(local) || (/^fault$/i.test(local) && (!stack.length || /^body$/i.test(field)))) return false;
+      // Consume complete quoted values so an example inside a prompt isn't another attribute.
+      for (const [, key, value] of attributes.matchAll(/([\w:.-]+)\s*=\s*("[^"]*"|'[^']*')/g)) {
+        if (!key.startsWith('xmlns:') && isFailure(localName(key), value.slice(1, -1).trim())) return false;
+      }
+      if (!empty) stack.push(name);
+    }
+    start = tag.lastIndex;
+  }
+  return !!xml && !stack.length;
+}
