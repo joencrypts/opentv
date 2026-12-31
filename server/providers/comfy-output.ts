@@ -288,7 +288,7 @@ function isMetadata(value: unknown, depth = 0, prompt = false): boolean {
   return (Array.isArray(value) ? value : [value]).every(entry => {
     if (Array.isArray(entry)) return isMetadata(entry, depth + 1, prompt);
     if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim(), field);
-    if (entry?.success === false || entry?.ok === false) return false;
+    if ([entry?.success, entry?.ok].some(flag => flag === false || flag === 0)) return false;
     // FastAPI uses a list of field diagnostics instead of a single error string.
     if (Array.isArray(entry?.detail) && entry.detail.some((issue: unknown) =>
       issue && typeof issue === 'object' && 'loc' in issue && Array.isArray(issue.loc) &&

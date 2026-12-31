@@ -7,7 +7,9 @@ export function isXmlMetadata(text: string, isFailureHeading: (text: string, fie
     if (/^(?:message|detail)$/i.test(field)) return isFailureHeading(value);
     // Keep numbers from fields such as width and seed out of the status check.
     if (/^(?:status|status_str|status_?code|code)$/i.test(field)) return isFailureHeading(value, 'status');
-    return /^(?:success|ok)$/i.test(field) && /^false$/i.test(value);
+    const disabled = /^(?:false|0)$/i.test(value);
+    if (/^errors?$/i.test(field)) return !!value && !disabled;
+    return /^(?:success|ok)$/i.test(field) && disabled;
   }
 
   const xml = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, data?: string) =>
