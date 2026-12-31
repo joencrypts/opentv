@@ -128,8 +128,14 @@ export function extractComfyOutputs(historyEntry: Record<string, unknown>, prefe
         // Keep the first position, but let any video declaration take precedence.
         if (!first || (!preferImages && !declaresVideo(first) && declaresVideo(item))) {
           found.set(key, item);
-        } else if (!preferImages && couldBeVideo(first) !== couldBeVideo(item)) {
-          found.set(key, { ...first, [conflictingSlot]: true });
+        } else if (!preferImages) {
+          // Two non-video labels can also disagree, e.g. image/png and audio/mp4.
+          const firstKind = mediaKind(first), nextKind = mediaKind(item);
+          const conflict = first[conflictingSlot] || couldBeVideo(first) !== couldBeVideo(item)
+            || (firstKind && nextKind && firstKind !== nextKind);
+          // A generic /view response needs the typed duplicate to validate a document.
+          const output = isGenericDownloadType(historyMime(first)) && structuredFormat(historyMime(item)) ? item : first;
+          found.set(key, conflict ? { ...output, [conflictingSlot]: true } : output);
         }
       }
     }
@@ -529,7 +535,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
   const type = header?.split(';')[0].trim().toLowerCase() ?? '';
   // An unlabelled response needs a recognizable setting or a complete document.
   const generic = isGenericDownloadType(type);
-  const format = generic && typeof item.format === 'string' ? item.format.split(';')[0].trim().toLowerCase() : type;
+  const format = generic && typeof item.format === 'string' ? historyMime(item) : type;
   const structured = structuredFormat(format);
   const json = format === 'application/json' || format === 'text/json' || (generic && /\.json$/i.test(item.filename));
   const textFormat = format.startsWith('text/') || format === 'application/x-subrip';
@@ -629,14 +635,18 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
   }
 }
 
-function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
-  const mime = typeof format === 'string' ? format.split(';')[0].trim().toLowerCase() : undefined;
-  return /\.gif$/i.test(filename) || outputLabel(mime, false) || classifyDroppedFile(filename)?.assetKind === 'video';
+function historyMime({ format }: ComfyHistoryOutputItem) {
+  return typeof format === 'string' ? format.split(';')[0].trim().toLowerCase() : '';
+}
+
+function declaresVideo(item: ComfyHistoryOutputItem) {
+  return /\.gif$/i.test(item.filename) || outputLabel(historyMime(item), false)
+    || classifyDroppedFile(item.filename)?.assetKind === 'video';
 }
 
 function couldBeVideo(item: ComfyHistoryOutputItem) {
-  const { filename, format } = item;
-  const mime = typeof format === 'string' ? format.split(';')[0]?.trim().toLowerCase() : undefined;
+  const { filename } = item;
+  const mime = historyMime(item);
   const ext = path.extname(filename).toLowerCase();
   // ComfyUI also exports animated GIFs as video. An Ogg can hold either
   // audio or video, so keep its slot unless history identifies it as audio.

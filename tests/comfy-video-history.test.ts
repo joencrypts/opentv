@@ -144,6 +144,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     history(t, [final, { filename: 'sound.ogg', format: 'audio/ogg', status: 404 },
       ...['cover.png', 'notes.json', 'audio.wav', 'dialogue.ass', 'data.NPZ', 'state.safetensors', 'frame.latent']
         .map(filename => ({ filename, status: 404 })),
+      { filename: 'notes.log', status: 404 }, { filename: 'notes.log', format: 'text/plain' },
       { filename: 'second.mp4' }]);
     const result = await generateLocalVideo({ ...request, notes: 'engine=' + engine });
     assert.deepEqual(result.outputs.map(output => new URL(output.sourceUrl!).searchParams.get('filename')), ['final.mp4', 'second.mp4']);
@@ -198,6 +199,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     [undefined, 'video/mp4'], ['video/mp4', undefined],
     [undefined, 'audio/mp4'], ['audio/mp4', undefined],
     ['video/mp4', 'audio/mp4'], ['audio/mp4', 'video/mp4'],
+    ['image/png', 'audio/mp4'], ['audio/mp4', 'image/png'],
   ]) {
     for (const slot of [0, 1]) {
       it(`${engine} preserves duplicate render at slot ${slot} (${first} then ${second})`, async t => {
@@ -225,6 +227,32 @@ for (const engine of ['comfyui', 'freevideo']) {
         downloads.length = 0;
         await save();
         assert.deepEqual(downloads, names);
+        assert.deepEqual(await read(), clips);
+      });
+    }
+  }
+}
+
+for (const engine of ['comfyui', 'freevideo']) {
+  for (const [format, body] of [
+    ['application/xml', '<job><seed>42</seed></job>'],
+    ['application/yaml', 'seed: 42\nfps: 24'],
+    ['application/jsonl', '{"seed":42}\n{"fps":24}'],
+  ]) {
+    for (const typedFirst of [true, false]) {
+      it(`${engine} keeps duplicate ${format} sidecars out of video slots (typed first: ${typedFirst})`, async t => {
+        const { files, clips, save, previous, read, reset, downloads } = await videoBatch(t, engine);
+        const sidecar = { filename: 'settings', header: 'application/octet-stream', clip: Buffer.from('Bad Gateway') };
+        files.splice(1, 0, { ...sidecar, format: typedFirst ? format : undefined });
+        files.push({ filename: sidecar.filename, format: typedFirst ? undefined : format });
+        await reset();
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await read(), previous);
+
+        files[1].clip = Buffer.from(body);
+        downloads.length = 0;
+        await save();
+        assert.deepEqual(downloads, ['0.mp4', 'settings', '1.mp4', '2.mp4']);
         assert.deepEqual(await read(), clips);
       });
     }
