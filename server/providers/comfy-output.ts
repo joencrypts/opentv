@@ -1,14 +1,10 @@
+import { isMap, isSeq, parseDocument } from 'yaml';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isExtraMovie, isMediaContent, isTensorSidecar, probeOutputKind } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
-import {
-  diagnosticFields, isFailedFlag, isFailureState, isHttpErrorDetail, isScenePrompt,
-  isSerializedTransferFailure, isTransferCode, isTransferFailure,
-} from './comfy-transfer-errors.ts';
-import { isXmlMetadata } from './comfy-xml.ts';
-import { isMetadataTree, isYamlMetadata } from './comfy-yaml.ts';
+import { isHttpErrorDetail, isScenePrompt, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader } from '../media/validate-media.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
@@ -132,14 +128,8 @@ export function extractComfyOutputs(historyEntry: Record<string, unknown>, prefe
         // Keep the first position, but let any video declaration take precedence.
         if (!first || (!preferImages && !declaresVideo(first) && declaresVideo(item))) {
           found.set(key, item);
-        } else if (!preferImages) {
-          // Two non-video labels can also disagree, e.g. image/png and audio/mp4.
-          const firstKind = mediaKind(first), nextKind = mediaKind(item);
-          const conflict = first[conflictingSlot] || couldBeVideo(first) !== couldBeVideo(item)
-            || (firstKind && nextKind && firstKind !== nextKind);
-          // A generic /view response needs the typed duplicate to validate a document.
-          const output = isGenericDownloadType(historyMime(first)) && structuredFormat(historyMime(item)) ? item : first;
-          found.set(key, conflict ? { ...output, [conflictingSlot]: true } : output);
+        } else if (!preferImages && conflictingVideoHints(first, item)) {
+          found.set(key, { ...first, [conflictingSlot]: true });
         }
       }
     }
@@ -194,6 +184,14 @@ const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log',
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
 function mediaKind({ filename, format }: ComfyHistoryOutputItem) {
   return classifyDroppedFile(filename, typeof format === 'string' ? format : undefined)?.assetKind;
+}
+
+function conflictingVideoHints(first: ComfyHistoryOutputItem, next: ComfyHistoryOutputItem) {
+  if (couldBeVideo(first) !== couldBeVideo(next)) return true;
+  // A render can be labelled as both a preview and a soundtrack. Neither
+  // label alone would reserve its slot if the download failed.
+  const a = mediaKind(first), b = mediaKind(next);
+  return (a === 'image' && b === 'audio') || (a === 'audio' && b === 'image');
 }
 
 function couldBeImage(item: ComfyHistoryOutputItem) {
@@ -291,21 +289,19 @@ function isMetadata(value: unknown, depth = 0, prompt = false): boolean {
   return (Array.isArray(value) ? value : [value]).every(entry => {
     if (Array.isArray(entry)) return isMetadata(entry, depth + 1, prompt);
     if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim(), field);
-    if ([entry?.success, entry?.ok].some(flag =>
-      flag === false || flag === 0 || (typeof flag === 'string' && /^(?:false|0)$/i.test(flag.trim())))) return false;
+    if (entry?.success === false || entry?.ok === false) return false;
     // FastAPI uses a list of field diagnostics instead of a single error string.
     if (Array.isArray(entry?.detail) && entry.detail.some((issue: unknown) =>
       issue && typeof issue === 'object' && 'loc' in issue && Array.isArray(issue.loc) &&
       'msg' in issue && typeof issue.msg === 'string')) return false;
-    if (isFailedFlag(entry?.failed) || hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
+    if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
     if (isSerializedTransferFailure(entry)) return false;
-    const statuses = [entry?.status, entry?.status_str, entry?.statusCode, entry?.status_code];
+    const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
     if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), 'status'))) return false;
     // Follow diagnostic fields only. Prompt settings can contain unrelated status codes.
-    return diagnosticFields.every(name => {
-      const field = entry?.[name];
+    return [entry?.message, entry?.detail, entry?.cause, entry?.response].every(field => {
       if (typeof field === 'string') return !isFailureHeading(field.trim());
       return field === undefined || isMetadata(field, depth + 1);
     });
@@ -319,16 +315,9 @@ function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 
   // same response consistently in plain text, messages and status fields.
   text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/[.!?]+$/, '');
   const line = text.replace(/^(["'])(.*)\1$/, '$2').trim();
-  // Check both the class (e.g. FileNotFoundError) and its message.
-  // "RuntimeError: Download failed on a billboard" is still prose.
-  const cause = /^(?:[Ee]xception|[A-Z]\w*(?:Error|Exception)):\s*(.+)$/.exec(line);
-  return isFailureLine(line, field) || (!!cause && isFailureLine(cause[1], field));
-}
-
-function isFailureLine(line: string, field: 'status' | 'prompt' | 'output'): boolean {
   if (isTransferFailure(line)) return true;
   if (/^cannot get \/\S*$/i.test(line)) return true;
-  let text = line.replace(/^["']+|["'.!?]+$/g, '').trim();
+  text = line.replace(/^["']+|["'.!?]+$/g, '').trim();
   // Python and Node prefix the same file error differently. Inspect the
   // diagnostic before splitting on the colon that introduces the path.
   if (/^(?:\[errno \d+\]\s+|E[A-Z]+:\s*)(?:no such file or directory|permission denied|not a directory|is a directory)\b/i.test(text)) return true;
@@ -336,7 +325,7 @@ function isFailureLine(line: string, field: 'status' | 'prompt' | 'output'): boo
   const promptStatus = field === 'prompt' && /^http\s+[45]\d\d\s+\S/i.test(text);
   if (promptStatus) text = text.replace(/^http\s+/i, '');
   else if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
-  if (field === 'status' && (isFailureState(text) || /^[45]\d\d\b/.test(text))) return true;
+  if (field === 'status' && /^(?:(?:fail(?:ed|ure)?|error|cancelled|canceled|timeout|timed out|aborted)$|[45]\d\d\b)/i.test(text)) return true;
   // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
   if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
   // In a named prompt a dash can introduce a subtitle. Check its full text
@@ -350,7 +339,7 @@ function isFailureLine(line: string, field: 'status' | 'prompt' | 'output'): boo
   const message = heading.replace(/^error\s+/, '');
   const separated = /^[45]\d\d\s*[-\u2013\u2014]\s*/.exec(message);
   const reason = separated ? message.slice(separated[0].length) : message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
-  if (httpErrors.has(reason) || reason === 'gateway time-out' || reason === 'gateway error') return true;
+  if (httpErrors.has(reason) || reason === 'gateway time-out') return true;
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
@@ -412,17 +401,37 @@ function isSubtitleDocument(text: string) {
   return cues > 0;
 }
 
-function isYamlDiagnostic(name: string, value: unknown) {
-  // isMetadata checks explicit error fields. An empty HTTP heading like
-  // "Bad Gateway:" is a failure, even though YAML gives it a null value.
-  if (name === 'error' || name === 'errors') return false;
-  const detail = typeof value === 'string' ? value.trim() : '';
-  if (value === null && (name === 'locked' || name === 'conflict')) return false;
-  const flag = typeof value === 'boolean' || value === 0 || value === 1 || /^(?:true|false|[01])$/i.test(detail);
-  if (flag && /^[a-z]+$/i.test(name) && httpErrors.has(name.toLowerCase())) return false;
-  // "404: Not Found" is a failure, but 404 can also be a frame number.
-  if (/^[45]\d\d$/.test(name)) return !!detail && isFailureHeading(`${name} ${detail}`);
-  return isFailureHeading(name) || (!!detail && isFailureHeading(`${name}: ${detail}`));
+// Accept only a single, balanced metadata tree. A closing root tag alone
+// doesn't distinguish a complete document from a broken nested element.
+function isXmlMetadata(text: string) {
+  const xml = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, data?: string) =>
+    data?.replaceAll('<', '&lt;') ?? '').trim().replace(/^<\?xml\s[^>]*\?>\s*/i, '');
+  const tag = /<(\/?)([a-z_:][\w:.-]*)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/iy;
+  const stack: string[] = [];
+  let start = 0;
+  while (start < xml.length) {
+    const next = xml.indexOf('<', start);
+    if (next < 0 || (!stack.length && next !== 0)) return false;
+    const value = xml.slice(start, next).trim();
+    const field = stack.at(-1)?.split(':').pop() ?? '';
+    if (/^(?:message|detail)$/i.test(field) && isFailureHeading(value)) return false;
+    // A provider can return just a status code with HTTP 200. Keep numbers
+    // from payload fields such as width and seed out of the status check.
+    if (/^(?:status|status_?code|code)$/i.test(field) && isFailureHeading(value, 'status')) return false;
+    if (/^(?:success|ok)$/i.test(field) && /^false$/i.test(value)) return false;
+    tag.lastIndex = next;
+    const match = tag.exec(xml);
+    if (!match) return false;
+    const [, closing, name, attributes, empty] = match;
+    if (closing) {
+      if (attributes || empty || stack.pop() !== name) return false;
+    } else {
+      if (/^(?:html|error|errors)$/i.test(name)) return false;
+      if (!empty) stack.push(name);
+    }
+    start = tag.lastIndex;
+  }
+  return !!xml && !stack.length;
 }
 
 function structuredFormat(type: string) {
@@ -528,7 +537,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
   const type = header?.split(';')[0].trim().toLowerCase() ?? '';
   // An unlabelled response needs a recognizable setting or a complete document.
   const generic = isGenericDownloadType(type);
-  const format = generic && typeof item.format === 'string' ? historyMime(item) : type;
+  const format = generic && typeof item.format === 'string' ? item.format.split(';')[0].trim().toLowerCase() : type;
   const structured = structuredFormat(format);
   const json = format === 'application/json' || format === 'text/json' || (generic && /\.json$/i.test(item.filename));
   const textFormat = format.startsWith('text/') || format === 'application/x-subrip';
@@ -543,11 +552,14 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     if (!text) return plain && prompt;
     // A structured history format survives a generic download header. Parse
     // it before trying filename guesses or treating a prompt as arbitrary text.
-    if (structured === 'xml') return isXmlMetadata(text, isFailureHeading);
-    if (structured === 'yaml') return isYamlMetadata(text, isMetadata, isYamlDiagnostic);
-    if (structured === 'lines') {
-      return text.split(/\r?\n/).every(line => !line.trim() || isMetadataTree(JSON.parse(line), isMetadata));
+    if (structured === 'xml') return isXmlMetadata(text);
+    if (structured === 'yaml') {
+      const doc = parseDocument(text, { logLevel: 'silent' });
+      if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
+      // Allow ordinary anchors under the parser's bounded alias limit.
+      return isMetadata(doc.toJS());
     }
+    if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
     if ((generic && !json) || plain) {
       const numeric = isStreamNumber(name, text);
@@ -625,18 +637,14 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
   }
 }
 
-function historyMime({ format }: ComfyHistoryOutputItem) {
-  return typeof format === 'string' ? format.split(';')[0].trim().toLowerCase() : '';
-}
-
-function declaresVideo(item: ComfyHistoryOutputItem) {
-  return /\.gif$/i.test(item.filename) || outputLabel(historyMime(item), false)
-    || classifyDroppedFile(item.filename)?.assetKind === 'video';
+function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
+  const mime = typeof format === 'string' ? format.split(';')[0].trim().toLowerCase() : undefined;
+  return /\.gif$/i.test(filename) || outputLabel(mime, false) || classifyDroppedFile(filename)?.assetKind === 'video';
 }
 
 function couldBeVideo(item: ComfyHistoryOutputItem) {
-  const { filename } = item;
-  const mime = historyMime(item);
+  const { filename, format } = item;
+  const mime = typeof format === 'string' ? format.split(';')[0]?.trim().toLowerCase() : undefined;
   const ext = path.extname(filename).toLowerCase();
   // ComfyUI also exports animated GIFs as video. An Ogg can hold either
   // audio or video, so keep its slot unless history identifies it as audio.

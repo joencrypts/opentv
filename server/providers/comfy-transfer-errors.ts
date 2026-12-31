@@ -1,16 +1,3 @@
-// XML exposes both diagnostics and results as text. JSONL and YAML can
-// also use result lists. Keep these fields separate from prompts and settings.
-export const diagnosticFields: readonly string[] = ['message', 'detail', 'cause', 'response', 'exception'];
-export const resultFields: readonly string[] = ['result', 'results'];
-
-export function isFailureState(value: unknown) {
-  return typeof value === 'string' && /^(?:fail(?:ed|ure)?|error|cancelled|canceled|timeout|timed out|aborted)$/i.test(value.trim());
-}
-
-export function isFailedFlag(value: unknown) {
-  return value === true || value === 1 || (typeof value === 'string' && /^(?:true|1)$/i.test(value.trim()));
-}
-
 // Error.message is often non-enumerable. A serialized Node error can
 // therefore have only a code, either on the error or on its cause.
 export function isTransferCode(value: unknown) {
